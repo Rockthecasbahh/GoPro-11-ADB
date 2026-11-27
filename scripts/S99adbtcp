@@ -1,0 +1,42 @@
+#!/bin/sh
+# v11: ADB over TCP on the existing NCM link.
+# Does NOT touch the USB gadget or Bluetooth.
+#
+# Root cause of "connection refused": /usr/local/gopro/scripts/iptrules
+# (applied by S70gopro) puts usb0 into the SMARTY chain, which accepts only
+# tcp/80, tcp/8080, tcp/8081, udp/67, udp/68 and udp/8554, then does
+#   -A SMARTY -j REJECT --reject-with icmp-port-unreachable
+# so tcp/5555 is actively refused even though adbd is listening.
+#
+# adbd facts (from reversing usr/bin/adbd):
+#   property_get() == getenv("PROP_" + name), dots preserved -> use env(1).
+#   No USB transport -> listens on 5555 by default (0x15b3).
+#   ro.adb.secure defaults to "0" -> no host key auth.
+#
+# Runs under setsid so rc.local exiting cannot reap it.
+case "$1" in
+start)
+/usr/bin/setsid /bin/sh -c '
+  sleep 6
+  # Open 5555 ahead of the chain-terminating REJECT.
+  /usr/sbin/iptables -I SMARTY 1 -p tcp --dport 5555 -j ACCEPT 2>/dev/null
+  /usr/sbin/iptables -I WLAN   1 -p tcp --dport 5555 -j ACCEPT 2>/dev/null
+  /usr/sbin/iptables -I INPUT  1 -p tcp --dport 5555 -j ACCEPT 2>/dev/null
+  mkdir -p /dev/socket
+  cd /
+  n=0
+  while [ $n -lt 3 ]; do
+    n=$((n+1))
+    /usr/bin/env \
+      "PROP_ro.secure=0" \
+      "PROP_ro.debuggable=1" \
+      "PROP_ro.adb.secure=0" \
+      "PROP_service.adb.tcp.port=5555" \
+      /usr/bin/adbd
+    echo "adbd exited, attempt $n" >&2
+    sleep 5
+  done
+' </dev/null >>/tmp/adbd.log 2>&1 &
+;;
+esac
+exit 0
